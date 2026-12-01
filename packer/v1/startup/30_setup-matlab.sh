@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
-# Copyright 2022-2024 The MathWorks, Inc.
+# Copyright 2022-2026 The MathWorks, Inc.
 
-set -x
+set -ex
 
 if [[ -n ${MLM_LICENSE_FILE} ]]; then
     echo "License MATLAB using Network License Manager"

@@ -18,6 +18,7 @@ from constants import (
     AUTOTERMINATION_ENABLED,
     CUSTOM_DNS_SUFFIX,
     USE_PRIVATE_IP_MAPPING,
+    PROXY_VM_NAME,
 )
 
 import sys
@@ -67,10 +68,16 @@ def main() -> int:
         USE_PRIVATE_IP_MAPPING
     ]
 
+    # The proxy_vm_name variable contains the resource name of the proxy VM, empty if the proxy is not deployed
+    proxy_vm_name = cluster_management_interface.cluster_management_config[
+        PROXY_VM_NAME
+    ]
+
     print("Connecting to the cloud computing platform...\n")
     cloud_interface = CloudInterface(
         custom_dns_suffix=custom_dns_suffix,
         use_private_ip_mapping=use_private_ip_mapping,
+        proxy_vm_name=proxy_vm_name,
     )
 
     print("Connecting to cluster...\n")

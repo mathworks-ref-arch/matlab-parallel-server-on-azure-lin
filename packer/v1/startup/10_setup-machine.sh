@@ -3,7 +3,7 @@
 # Copyright 2022-2026 The MathWorks, Inc.
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 # Set Node Type to make it available across reboots.
 echo -e "export NODE_TYPE="${NODE_TYPE}"" | sudo tee -a /etc/profile.d/node-type.sh
@@ -14,6 +14,11 @@ chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}"
 # Enable run-userdata service
 systemctl enable run-userdata.service
 
+if [[ "${NODE_TYPE}" == 'WORKER' ]]; then
+    echo "Not running on head node, skipping cluster management and other setup..."
+    exit 0
+fi
+
 # Initialize cluster management data file.
 termination_policy="${TERMINATION_POLICY}"
 
@@ -21,7 +26,9 @@ termination_policy="${TERMINATION_POLICY}"
 auto_termination_flag=$([[ "${TERMINATION_POLICY}" != 'Disable auto-termination' ]] && echo "true" || echo "false")
 
 # This boolean flag tells the clustermanagement program to use private IPs of the workers instead of hostnames
-use_private_ip_mapping=$([[ -z "${CUSTOM_DNS_SUFFIX}" && "${ENABLE_PUBLIC_IP}" == "No" ]] && echo "true" || echo "false")
+# Note: with SOCKS5 proxy enabled, workers always use their private IPs to communicate with the head node
+# hence private IP mapping is required in this case as well
+use_private_ip_mapping=$([[ "${CLIENT_CONNECTIVITY}" == "Proxy" || ( "${CLIENT_CONNECTIVITY}" == "Private" && -z "${CUSTOM_DNS_SUFFIX}" ) ]] && echo "true" || echo "false")
 
 # Override termination policy to 'never' if auto-termination is disabled
 if [[ "${TERMINATION_POLICY}" == 'Disable auto-termination' ]]; then
@@ -35,17 +42,17 @@ jq --arg desired_cap "${DESIRED_CAPACITY}" \
    --argjson auto_termination_flag $auto_termination_flag \
    --arg custom_dns_suffix "${CUSTOM_DNS_SUFFIX}" \
    --argjson use_private_ip_mapping $use_private_ip_mapping \
+   --arg proxy_vm_name "${PROXY_VM_NAME}" \
    '.config.initial_desired_capacity=$desired_cap |
-    .state.last_termination_policy=$policy |
     .config.initial_termination_policy=$policy |
     .config.mjs_status_log_file=$mjs_status_log_file |
     .config.autotermination_enabled=$auto_termination_flag |
     .config.custom_dns_suffix=$custom_dns_suffix |
-    .config.use_private_ip_mapping=$use_private_ip_mapping' \
-    ${CLUSTER_MANAGEMENT_DATA_FILE} > tmp.$$.json && mv tmp.$$.json ${CLUSTER_MANAGEMENT_DATA_FILE}
+    .config.use_private_ip_mapping=$use_private_ip_mapping |
+    .config.proxy_vm_name=$proxy_vm_name' \
+    ${CLUSTER_MANAGEMENT_DATA_FILE} > tmp.$$.json
+mv tmp.$$.json ${CLUSTER_MANAGEMENT_DATA_FILE}
 
 # Enable custom shutdown service on headnode
-if [[ "${NODE_TYPE}" == "HEADNODE" ]]; then
-    systemctl enable run-at-shutdown.service
-    systemctl start run-at-shutdown.service
-fi
+systemctl enable run-at-shutdown.service
+systemctl start run-at-shutdown.service

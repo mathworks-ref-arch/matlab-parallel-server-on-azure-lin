@@ -105,12 +105,21 @@ def main(
                     cluster_management_interface.update_state(
                         {LAST_TERMINATION_POLICY: initial_termination_policy}
                     )
-
-                    print("> Attempting to deallocate the head-node...")
-                    headnode_deallocated = cloud_interface.deallocate_headnode()
-                    if not headnode_deallocated:
-                        print("~ Failed to deallocate the head-node...")
+                    
+                    print("> Attempting to deallocate the proxy VM...")
+                    proxy_deallocated = cloud_interface.deallocate_proxy_vm()
+                    if not proxy_deallocated:
+                        print(
+                            "~ Proxy VM deallocation has not been confirmed as started. "
+                            "Skipping head-node deallocation until a later run."
+                        )
                         cloud_issue = True
+                    else:
+                        print("> Attempting to deallocate the head-node...")
+                        headnode_deallocated = cloud_interface.deallocate_headnode()
+                        if not headnode_deallocated:
+                            print("~ Failed to deallocate the head-node...")
+                            cloud_issue = True
                 else:
                     cloud_issue = True
                     print(

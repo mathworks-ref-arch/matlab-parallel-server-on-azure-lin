@@ -7,7 +7,8 @@
         "initial_desired_capacity": "",
         "mjs_status_log_file": "/var/log/mathworks/mjs_status_transitions.log",
         "custom_dns_suffix": "",
-        "use_private_ip_mapping": false
+        "use_private_ip_mapping": false,
+        "proxy_vm_name": ""
     },
     "state":{
         "was_mjs_busy": false,

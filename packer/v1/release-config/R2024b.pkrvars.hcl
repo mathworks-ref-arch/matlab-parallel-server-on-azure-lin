@@ -5,6 +5,7 @@
 RELEASE = "R2024b"
 STARTUP_SCRIPTS = [
   ".env",
+  "setup-mjs-hostname.sh",
   "00_setup-dns-search-suffix.sh",
   "10_setup-machine.sh",
   "20_setup-disks.sh",

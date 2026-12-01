@@ -72,6 +72,12 @@ variable "SPKG_SOURCE_LOCATION" {
   description = "Optional parameter which holds the location from which to install MATLAB Support Packages, for use with the mpm --source option."
 }
 
+variable "PARALLELSERVERPROXY_DOWNLOAD_URL" {
+  type        = string
+  default     = ""
+  description = "The URL to download the parallel server proxy binary for Linux (glnxa64). Baked into the image and uploaded to the cluster file share at deploy time so the proxy VM never reaches out to the public internet. Only for MATLAB R2026a and later releases."
+}
+
 variable "BUILD_SCRIPTS" {
   type = list(string)
   default = [
@@ -94,6 +100,7 @@ variable "STARTUP_SCRIPTS" {
   type = list(string)
   default = [
     ".env",
+    "setup-mjs-hostname.sh",
     "00_setup-dns-search-suffix.sh",
     "10_setup-machine.sh",
     "20_setup-disks.sh",
@@ -238,6 +245,12 @@ variable "SSH_BASTION_PASSWORD" {
   description = "(Optional) The password to use when connecting to the bastion host via SSH."
 }
 
+variable "ALLOWED_INBOUND_IP_ADDRESSES" {
+  type        = list(string)
+  default     = []
+  description = "(Optional) IP addresses, CIDR blocks or hostnames that can connect to the Packer builder VM. Leave empty to allow any address."
+}
+
 # Set up local variables used by provisioners.
 locals {
   image_uuid            = uuidv4()
@@ -252,7 +265,7 @@ locals {
 # Configure the AZURE instance that is used to build the machine image.
 source "azure-arm" "Image_Builder" {
   communicator = "ssh"
-  ssh_username = "ubuntu"
+  ssh_username = "packer"
 
   # Optional configuration for SSH Bastion Host setup
   ssh_bastion_host     = "${var.SSH_BASTION_HOST}"
@@ -263,6 +276,7 @@ source "azure-arm" "Image_Builder" {
   virtual_network_name                = "${var.VIRTUAL_NETWORK_NAME}"
   virtual_network_resource_group_name = "${var.VIRTUAL_NETWORK_RESOURCE_GROUP}"
   virtual_network_subnet_name         = "${var.SUBNET_NAME}"
+  allowed_inbound_ip_addresses        = var.ALLOWED_INBOUND_IP_ADDRESSES
 
   # Assigning a Public IP to the Packer Builder VM for internet connectivity
   private_virtual_network_with_public_ip = "true"
@@ -326,6 +340,7 @@ build {
       "NVIDIA_DRIVER_VERSION=${var.NVIDIA_DRIVER_VERSION}",
       "MATLAB_ROOT=${var.MATLAB_ROOT}",
       "POLYSPACE_ROOT=${var.POLYSPACE_ROOT}",
+      "PARALLELSERVERPROXY_DOWNLOAD_URL=${var.PARALLELSERVERPROXY_DOWNLOAD_URL}",
       "MSA_URL=${local.effective_msa_url}",
       "MATLAB_SOURCE_LOCATION=${var.MATLAB_SOURCE_LOCATION}",
       "SPKG_SOURCE_LOCATION=${var.SPKG_SOURCE_LOCATION}",
@@ -338,6 +353,15 @@ build {
   provisioner "shell" {
     scripts = [
     "build/cleanup.sh"]
+  }
+
+  # Deprovision last, removing the temporary build account before image capture.
+  # Reference: https://developer.hashicorp.com/packer/integrations/hashicorp/azure/latest/components/builder/arm#linux
+  provisioner "shell" {
+    execute_command = "chmod +x {{ .Path }}; {{ .Vars }} sudo -E sh '{{ .Path }}'"
+    inline          = ["/usr/sbin/waagent -force -deprovision+user && sync"]
+    # Avoid reconnecting after the build account has been removed.
+    skip_clean = true
   }
 
   post-processor "manifest" {

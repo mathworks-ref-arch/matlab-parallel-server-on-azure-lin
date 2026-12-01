@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-# Copyright 2022-2024 The MathWorks, Inc.
+# Copyright 2022-2026 The MathWorks, Inc.
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 # Make data disk available
 # https://learn.microsoft.com/en-us/azure/virtual-machines/linux/attach-disk-portal

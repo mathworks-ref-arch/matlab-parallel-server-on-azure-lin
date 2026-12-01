@@ -78,6 +78,39 @@ sudo update-initramfs -u
 # Install nvidia-driver
 sudo apt-get -y install --no-install-recommends nvidia-driver-${NVIDIA_DRIVER_VERSION}-server
 
+# Install the MATLAB Parallel Server proxy binary (R2026a and later).
+# The proxy VM runs separately, but the base image is the only artifact we
+# publish. So we bake the Linux proxy tarball into the image here; at deployment
+# it is copied to cluster storage, from where the proxy VM fetches it. This keeps
+# the proxy VM free of outbound internet dependencies in locked-down networks.
+install_parallel_server_proxy() {
+    if [[ -z "${PARALLELSERVERPROXY_DOWNLOAD_URL}" ]]; then
+        echo "PARALLELSERVERPROXY_DOWNLOAD_URL is empty. Skipping install_parallel_server_proxy."
+        return
+    fi
+
+    echo "Starting install_parallel_server_proxy..."
+
+    install_dir="/opt/mathworks/parallelserverproxy"
+    sudo mkdir -p "${install_dir}"
+
+    tarball_path="${install_dir}/parallelserverproxy-glnxa64.tar.gz"
+    sudo wget --no-verbose --tries=5 --retry-connrefused --waitretry=5 --timeout=60 \
+        --output-document="${tarball_path}" "${PARALLELSERVERPROXY_DOWNLOAD_URL}"
+
+    # Catch HTML error pages or truncated downloads before baking them into the image.
+    if ! tar -tzf "${tarball_path}" > /dev/null; then
+        echo "ERROR: ${tarball_path} downloaded from ${PARALLELSERVERPROXY_DOWNLOAD_URL} is not a valid tarball."
+        exit 1
+    fi
+
+    echo "Done with install_parallel_server_proxy. Tarball at: ${tarball_path}"
+}
+
+if [[ "${RELEASE}" > 'R2025b' ]]; then
+    install_parallel_server_proxy
+fi
+
 # Install cifs package for mounting the FileShare if it is missing.
 # This is needed because of a recent bug in Azure's Ubuntu 22.04 which hopefully should get resolved in future.
 # The issue details can be found here: https://learn.microsoft.com/en-us/answers/questions/1410701/linux-image-6-2-0-1016-azure-cifs-is-not-supported

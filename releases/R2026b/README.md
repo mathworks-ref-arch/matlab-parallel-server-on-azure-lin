@@ -26,11 +26,11 @@ Clicking the **Deploy to Azure** button opens the "Custom deployment" page in yo
 | **Worker VM Size** | Azure virtual machine (VM) size to use for the workers. By default, the heap memory for all worker process is set between 1024 MiB and a maximum of a quarter of the VM memory, depending on the number of MATLAB workers on the VM. See https://learn.microsoft.com/azure/virtual-machines/sizes for a list of VMs. |
 | **Use Spot Instances For Worker Nodes** | Option indicating whether to enable Azure Spot Virtual Machines for worker nodes. For more information, refer to the FAQ section in the deployment README. |
 | **Database Volume Size** | Size in GB of the volume to use for the database file. All job and task information, including input and output data, is stored on this volume and so it must have enough capacity to store the expected amount of data. If set to 0, no volume is created and the root volume of the instance is used for the database. |
-| **Shared Persisted Storage** | Size in GB of the persisted storage to mount across the cluster. The storage has a default and minimum capacity of 100 GB and can expand to 100 TB. If set to 0, no persisted storage is created. |
+| **Shared Persisted Storage** | Size in GiB of the persisted storage to mount across the cluster. The storage has a minimum capacity of 100 GiB and can expand to 100 TiB. If set to a value less than 100, no persisted storage is created. |
 | **Virtual Network Resource ID** | (Optional) Resource ID of an existing virtual network to deploy your cluster into. You can find this under the Properties of your virtual network. If left empty, a new virtual network with a default subnet is created. |
 | **Subnet Name** | (Optional) Name of an existing subnet within your chosen virtual network to deploy your cluster into. Required if a Virtual Network Resource ID is specified. |
-| **Create Public IP Address** | Choose whether to attach Public IPv4 addresses to the head-node and worker nodes. For details about using a private network configuration, see [Configure Private Network](#configure-private-network). |
-| **Client IP Address List** | A list of comma separated IP address ranges that can be used to access the license manager. These must be valid IP CIDR ranges of the form x.x.x.x/x. Use the value \<your_client_ip_address>/32 to restrict access to only your computer. |
+| **Client Connectivity** | Configures how MATLAB clients connect to the cluster. Public: All cluster nodes are public. MATLAB clients connect to them over the internet. Private: All cluster nodes are private. To use this option, client networks must have an existing connection to Azure. Proxy: Cluster nodes are private; a standalone Public VM is deployed in the cluster VNET that forwards traffic from MATLAB clients to the cluster and vice-versa. Requires MATLAB R2026a or later. For details, see https://github.com/mathworks-ref-arch/matlab-parallel-server-on-azure-lin/tree/master/releases/R2026a#configure-client-connectivity |
+| **Client IP Address List** | A list of comma separated IP address ranges that can be used to access the cluster (and Proxy VM, if enabled). These must be valid IP CIDR ranges of the form x.x.x.x/x. Use the value \<your_client_ip_address>/32 to restrict access to only your computer. Must not be empty when client connectivity is set to Public or Proxy. |
 | **Custom DNS Search Suffix** | (Optional) If deploying in an existing virtual network with a custom DNS setup, enter the DNS search suffix to use, for example corp.mycompany.internal. This enables headnode and workers to identify themselves using full DNS names of the form: \<computer_name>.corp.mycompany.internal. Ensure that the cluster nodes are auto-registered with the DNS service to allow name resolution. If left empty, head node and worker nodes will use their Private IPv4 addresses for communication. |
 | **Admin Username** | Admin username for the cluster. To avoid any deployment errors, check the list of [disallowed values](https://docs.microsoft.com/en-us/rest/api/compute/virtual-machines/create-or-update?tabs=HTTP#osprofile) for adminUsername. |
 | **Admin Password** | Choose the password for the admin user of the cluster. This password and the chosen admin username are required to log in into any instance in the cluster using ssh. For the deployment to succeed, your password must meet Azure's password requirements. See [Password requirements when creating a VM](https://docs.microsoft.com/en-us/azure/virtual-machines/linux/faq?WT.mc_id=Portal-fx#what-are-the-password-requirements-when-creating-a-vm-) for information on the password requirements. |
@@ -90,20 +90,39 @@ You can remove the resource group and all associated resources when you are done
 
 # Additional Information
 
-## Configure Private Network
+## Configure Client Connectivity
 
-To deploy the MATLAB Parallel Server cluster without public IP addresses, set the `createPublicIPAddress` parameter to `No`. This prevents creation of public IPv4 addresses for the head node and VMSS worker nodes. The head node and worker nodes use their Private IPv4 addresses to communicate with each other and MATLAB clients. Ensure to meet the following requirements before deploying in a private networking configuration:
+Use the `clientConnectivity` parameter to control how MATLAB clients reach the cluster. Choose one of three values:
+
+- `Public` (default): Allocates a public IPv4 address to every cluster node. MATLAB clients connect to the cluster over public internet.
+- `Private`: Keeps all cluster nodes private. Cluster nodes use their private IPv4 addresses to communicate with each other and MATLAB clients. 
+- `Proxy`: Creates a public virtual machine (Ubuntu&reg;, Standard B2als_v2) in the cluster virtual network to run a [SOCKS5 proxy server](https://www.mathworks.com/help/matlab-parallel-server/configure-socks5-proxy-for-matlab-job-scheduler.html). Other cluster nodes are private. MATLAB clients connect to the cluster over the public internet using the proxy VM. This VM forwards encrypted MATLAB traffic to and from the private cluster nodes and does not run any MATLAB workloads.
+
+If you select the `Proxy` option, your cluster incurs additional costs for these resources:
+- The proxy VM compute (`Standard_B2als_v2` by default).
+- A Standard SKU static public IP address.
+- A StandardSSD_LRS managed OS disk (30 GiB).
+
+To use a different virtual machine size for the Proxy VM, edit the `proxyVMSize` variable in the ARM template before deploying. For current pricing in your region, see the [Azure Pricing Calculator](https://azure.microsoft.com/pricing/calculator/).
+
+
+> [!Note]
+> You can use the `Proxy` option only for MATLAB R2026a and later releases.
+
+Ensure to meet the following requirements before deploying the cluster:
 
 ### Client Access
 
-Specify the private IPv4 addresses of the MATLAB client(s) that will access the cluster using the `clientIPAddresses` parameter. This accepts a comma-separated list of IPv4 addresses or CIDR ranges. **Example:** `10.0.1.0/24,10.0.2.50`.
+For `Private` client connectivity, specify the private IPv4 addresses of the MATLAB client(s) that will access the cluster using the `clientIPAddressList` parameter. This accepts a comma-separated list of IPv4 addresses or CIDR ranges. **Example:** `10.0.1.0/24,10.0.2.50`. You can leave this parameter empty if the MATLAB clients are in the same (or peered) virtual network as the cluster. If the MATLAB Client is in your on-premises network, ensure that your on-premises network has an existing connection to Azure.
+
+For `Public` or `Proxy` client connectivity, specify the public IPs of the client(s) that need to use the cluster. No on-premises to Azure connectivity required.
 
 ### Outbound Internet Access
 
 The head node and worker nodes require outbound internet access for:
 - **Online licensing**: Access to `*.mathworks.com` for MATLAB Parallel Server licensing.
-- **[Autoscaling](#use-autoscaling) and [auto-termination](#automatically-terminate-the-matlab-parallel-server-cluster)**.
-- **Cluster storage account**: Access to the storage account created during deployment to upload the cluster profile and other required files. The file share in this account also acts as a [shared filesystem](#cluster-file-system-and-storage) for the worker nodes.
+- **[Autoscaling](#use-autoscaling) and [auto-termination](#automatically-terminate-the-matlab-parallel-server-cluster)**: Access to `management.azure.com` for managing cluster nodes.
+- **Cluster storage account**: Access to the storage account created during deployment to upload the cluster profile and other required files.
 
 When the template creates a new virtual network, the `defaultOutboundAccess` [property](https://learn.microsoft.com/en-us/azure/virtual-network/ip-services/default-outbound-access) is set to `true` for the default subnet, enabling outbound internet connectivity. If you convert the newly created subnet to a [private subnet](https://learn.microsoft.com/azure/virtual-network/ip-services/default-outbound-access#how-to-configure-private-subnets), you must provision an explicit outbound connectivity method (e.g. NAT Gateway) to allow internet access for the cluster.
 
@@ -125,19 +144,19 @@ See: https://learn.microsoft.com/en-us/azure/firewall/tutorial-firewall-deploy-p
 
 ### DNS Resolution
 
-To use a custom DNS server instead of Azure-provided DNS in the Virtual Network containing the cluster, set the `customDNSSearchSuffix` parameter to your domain's DNS search suffix. If this parameter is left empty, the instances use Private IP addresses instead of hostnames for communication. For MATLAB R2022b and older releases, see the [Support for MATLAB release R2022b and older](#support-for-matlab-release-r2022b-and-older) section for additional configuration steps.
+To use a custom DNS server instead of Azure-provided DNS in the Virtual Network containing the cluster, set the `customDNSSearchSuffix` parameter to your domain's DNS search suffix. If this parameter is left empty, the instances use Private IP addresses instead of hostnames for communication. For MATLAB R2022b and older releases, see the [Private Client Connectivity Support for MATLAB Releases R2022b and Older](#private-client-connectivity-support-for-matlab-releases-r2022b-and-older) section for additional configuration steps.
 
 **Example:** With `customDNSSearchSuffix` parameter set to `mycorp.internal.com`, worker nodes will communicate with each other and MATLAB Clients using FQDNs of the form `<computer_name>.mycorp.internal.com`.
 
-> **Warning:** Worker registration with the head node and job submissions will fail if DNS resolution is not properly configured. 
->
+> [!WARNING]
+> Worker registration with the head node and job submissions fail if you do not configure DNS resolution correctly.
 > Before deploying the cluster:
 > - Test DNS resolution in your virtual network
 > - Ensure the private DNS zone linked to the virtual network is configured to automatically register DNS A records for new virtual machines
 > 
 > For more information, see: [Configure DNS name resolution for Azure virtual networks](https://learn.microsoft.com/azure/virtual-network/virtual-networks-name-resolution-for-vms-and-role-instances?tabs=redhat#name-resolution-that-uses-your-own-dns-server)
 
-### Support for MATLAB release R2022b and older
+### Private Client Connectivity Support for MATLAB Releases R2022b and Older
 
 MATLAB R2022b and older releases do not support the usage of private IP addresses for cluster communication. For these releases, we use the [computer names](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-viewing-and-modifying-hostnames#azure-portal) of the head node and worker nodes for inter-cluster and client-cluster communication, unless a `customDNSSearchSuffix` is configured.
 
@@ -148,23 +167,31 @@ When the `customDNSSearchSuffix` parameter is empty, the cluster uses short host
     2.  [Link the zone to both the cluster's and the client's virtual networks](https://learn.microsoft.com/en-us/azure/dns/private-dns-getstarted-portal#link-the-virtual-network), ensuring auto-registration is enabled.
     3.  Set the `customDNSSearchSuffix` parameter to the name of your private DNS zone.
 
-## Ports Requirements
+## Ports Configuration
 
-Before you can use your MATLAB Parallel Server cluster, you must configure certain required ports on the cluster and client firewall. These ports allow your client machine to connect to the cluster headnode and facilitate communication between the worker nodes. 
+When you deploy a cluster, the template creates network security groups (NSGs) and opens these ports. In all client connectivity modes, inbound access is restricted to the addresses you provide in the `clientIPAddressList` parameter.
 
-worker nodes 
+### Cluster Nodes
 
-For details about the port requirements for worker nodes, see this information from MathWorks® Support Team on MATLAB Answers: [How do I configure MATLAB Parallel Server using the MATLAB Job Scheduler to work within a firewall?]( https://www.mathworks.com/matlabcentral/answers/94254-how-do-i-configure-matlab-parallel-server-using-the-matlab-job-scheduler-to-work-within-a-firewall). 
+When you set `clientConnectivity` to `Public` or `Private`, the template opens these ports on the cluster NSG for incoming traffic.
 
-Additionally, if your client machine is outside the cluster’s network, then you must configure the network security group of your cluster to allow incoming traffic from your client machine on the following ports. For information on how to configure your network security group, see [Create a security rule](https://learn.microsoft.com/azure/virtual-network/manage-network-security-group). To troubleshoot, see this [page](https://learn.microsoft.com/troubleshoot/azure/virtual-machines/linux/troubleshoot-ssh-connection).  
+| Ports | Direction | Description |
+| -------------- | --------- | ----------- |
+| TCP 27350 to 27358 + 4*N | Inbound | For connecting to the job manager on the cluster headnode and to the worker nodes for parallel pools. MATLAB Job Scheduler reserves `7 + 2*J + 4*N` consecutive ports starting at the base port 27350, where J is the number of job managers and N is the number of workers on a host. For one job manager and up to N workers per node (N is the maximum number of workers on any single node across the entire cluster), this range is from ports 27350 to 27358 + 4*N. |
+| TCP 22 | Inbound | SSH access to the cluster nodes. |
 
-| Required ports | Description |
-| -------------- | ----------- |
-| TCP 27350 to 27358 + 4*N | For connecting to the job manager on the cluster headnode and to the worker nodes for parallel pools. Calculate the required ports based on N, the maximum number of workers on any single node across the entire cluster. |
-| TCP 443 | If you are using online licensing, you must open this port for outbound communication from all cluster machines and allow access to `*.mathworks.com` for MATLAB Parallel Server licensing. If you’re using Network License Manager instead, then you must configure ports as listed on [Network License Manager for MATLAB on Microsoft Azure](https://github.com/mathworks-ref-arch/license-manager-for-matlab-on-azure-linux/?tab=readme-ov-file#networking-resources).|
-| TCP 22 | SSH access to the worker nodes. |
+*Table 1: Cluster node port configuration*
 
-*Table 1: Outgoing port requirements*
+### Proxy Virtual Machine (VM)
+
+When you set `clientConnectivity` to `Proxy`, the template creates two network security groups: one for the proxy VM and one for the cluster nodes. The cluster NSG allows inbound traffic from within the virtual network only. The proxy VM NSG is configured with these ports for the client IP addresses you provide.
+
+| Ports | Direction | Description |
+| -------------- | --------- | ----------- |
+| TCP 1080 | Inbound | For MATLAB clients to connect to the SOCKS5 proxy. The proxy forwards this traffic to the private cluster nodes. |
+| TCP 22 | Inbound | SSH access to the proxy VM. By default, the proxy VM uses the same login credentials as the cluster nodes. |
+
+*Table 2: Proxy VM port configuration*
 
 ## Use Autoscaling
 
@@ -187,7 +214,7 @@ Use the `Automatically Terminate Cluster` parameter while deploying the resource
 * `After x hours`: Terminates the cluster after 'x' hours (where `x` is between 1 and 24).
 * `Disable auto-termination`: No auto-termination. Use this option to fully disable this feature or if you do not have the permissions to create and assign roles in your subscription.
 
-When the cluster is auto-terminated, the head node virtual machine is deallocated and all worker virtual machines are deleted. To use the cluster again, restart the head node.
+When the cluster is auto-terminated, the head node virtual machine (and the SOCKS5 Proxy VM, if enabled) is deallocated and all worker virtual machines are deleted. To use the cluster again, restart the head node (and the SOCKS5 Proxy VM, if enabled).
 
 To modify the termination policy after deploying the resource group, edit the value of the tag `mw-autoshutdown` that is attached to the head node. Set the value of the tag to either `never`, `on_idle`, or `After x hours`, where x must be an integer between 1 and 24.
 
@@ -197,7 +224,7 @@ To modify the termination policy after deploying the resource group, edit the va
 
 ### Cluster Shared Storage
 
-* **Persisted Storage:** The premounted shared storage available at `/shared/persisted` provides a robust and scalable data storage solution. This disk space is shared among worker machines and is retained between cluster runs. Use this persisted storage to save data you want to retrieve the next start you start the cluster. The storage has a default capacity of 100 GB and can expand to 100 TB. For more information about throughput related performance features, see [Provisioning method](https://learn.microsoft.com/en-us/azure/storage/files/understanding-billing#provisioning-method).
+* **Persisted Storage:** Set to 100 or greater to premount shared storage at /shared/persisted. The storage is shared across worker machines and persists between cluster runs, so you can use it to retain data for subsequent runs. Capacity ranges from 100 GiB to 100 TiB. By default, no persisted storage is created. For more information about storage performance and throughput, see [Provisioning method](https://learn.microsoft.com/azure/storage/files/understanding-billing#provisioned-v1-model).
 
 * **Temporary Storage:** The cluster also has temporary storage that is mounted at `/shared/tmp`. This folder is shared among worker machines and is not retained between cluster runs. Use it to store temporary and intermediate data that must be visible or accessible from multiple worker machines.
 
@@ -213,7 +240,7 @@ By default, MATLAB Job Scheduler (MJS) is configured to manage a wide range of c
 To change the MJS configuration for advanced use cases, replace the default `mjs_def` file with your own file using the template parameter `OptionalUserCommand`. Doing so overwrites all MJS startup parameters, except for *DEFAULT_JOB_MANAGER_NAME*, *HOSTNAME*, and *SHARED_SECRET_FILE*. For more information about the MJS startup parameters and to edit them, see [Define MATLAB Job Scheduler Startup Parameters](https://www.mathworks.com/help/matlab-parallel-server/define-startup-parameters.html).
 For example, to retrieve and use your edited `mjs_def` from a storage service (such as Azure Blob Storage), set `OptionalUserCommand` to the following:
 ```
-wget --output-document=/mnt/matlab/toolbox/parallel/bin/mjs_def.sh https://<your_storage_account>.blob.core.windows.net/<container_name>/mjs_def.sh && && rm /opt/mathworks/startup/*_edit-mjs-def.sh
+wget --output-document=/usr/local/matlab/toolbox/parallel/bin/mjs_def.sh https://<your_storage_account>.blob.core.windows.net/<container_name>/mjs_def.sh && rm -f /opt/mathworks/startup/*_edit-mjs-def.sh
 ```
 
 ## Troubleshooting

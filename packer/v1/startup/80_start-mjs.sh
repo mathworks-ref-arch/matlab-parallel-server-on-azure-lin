@@ -3,21 +3,25 @@
 # Copyright 2022-2026 The MathWorks, Inc.
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 echo "===Setting up Networking==="
-
+# INTERNAL_HOSTNAME is set by setup-mjs-hostname.sh and is identical on every
+# node. The external hostname differs: the headnode uses the ARM-supplied
+# HEADNODE_HOSTNAME, workers use WORKER_EXTERNAL_HOSTNAME.
 if [[ "${NODE_TYPE}" == 'HEADNODE' ]]; then
     EXTERNAL_HOSTNAME="${HEADNODE_HOSTNAME}"
-    INTERNAL_HOSTNAME="${HEADNODE_INTERNAL_HOSTNAME}"
 else
     EXTERNAL_HOSTNAME="${WORKER_EXTERNAL_HOSTNAME}"
-    INTERNAL_HOSTNAME="${WORKER_INTERNAL_HOSTNAME}"
 fi
 
 # Ensure that the MATLAB client can connect directly to the workers. 
-# This is a necessary condition to create parpools
-export MDCE_OVERRIDE_EXTERNAL_HOSTNAME="${EXTERNAL_HOSTNAME}"
+# This is a necessary condition to create parpools when not using proxy
+if [[ "${CLIENT_CONNECTIVITY}" != "Proxy" ]]; then
+    # If the SOCKS5 proxy is enabled, we do not override the external hostname
+    # as the proxy handles the connection routing from clients to workers.
+    export MDCE_OVERRIDE_EXTERNAL_HOSTNAME="${EXTERNAL_HOSTNAME}"
+fi
 export MDCE_OVERRIDE_INTERNAL_HOSTNAME="${INTERNAL_HOSTNAME}"
 export MPICH_INTERFACE_HOSTNAME="${INTERNAL_HOSTNAME}"
 
@@ -37,17 +41,17 @@ if [[ "${MATLAB_RELEASE}" < 'R2023a' ]]; then
     )
 fi
 
-# When the termination policy is set to `Never`, auto-termination is not active
-# but can be enabled after deployment. Enable activity notifications for
-# both `Never` and `When cluster is idle` to support this.
-if [[ "${TERMINATION_POLICY}" == "Never" || "${TERMINATION_POLICY}" == "When cluster is idle" ]]; then
+# Enable MJS running in the head node to send activity notifications
+# i.e. signal when MJS is busy / idle unless user has explicitly
+# disabled auto-termination feature
+if [[ "${NODE_TYPE}" == 'HEADNODE' && "${TERMINATION_POLICY}" != 'Disable auto-termination' ]]; then
     MJS_OPTS+=(
         -sendactivitynotifications
         -scriptroot "${MJS_BUSY_IDLE_SCRIPTS}"
     )
 fi
 
-cd "${MATLAB_ROOT}/toolbox/parallel/bin" || exit 1
+cd "${MATLAB_ROOT}/toolbox/parallel/bin"
 ./mjs start "${MJS_OPTS[@]}"
 
 if [[ "${NODE_TYPE}" == 'HEADNODE' ]]; then
@@ -83,7 +87,7 @@ else
         if nc -z -w5 "${HEADNODE_HOSTNAME}" "$PORT"; then
             echo "SSH service is up on ${HEADNODE_HOSTNAME}."
             
-            STATUS=$(./nodestatus -remotehost "${HEADNODE_HOSTNAME}" -json | jq -r '.lookupProcess.status')
+            STATUS=$(./nodestatus -remotehost "${HEADNODE_HOSTNAME}" -json | jq -r '.lookupProcess.status') || STATUS=''
             if [[ "$STATUS" = "Running" ]]; then
                 echo "nodestatus is responsive and Running on ${HEADNODE_HOSTNAME}."
                 ./startworker -jobmanagerhost "${HEADNODE_HOSTNAME}" -jobmanager "${JOB_MANAGER_NAME}" -num "${WORKERS_PER_NODE}"

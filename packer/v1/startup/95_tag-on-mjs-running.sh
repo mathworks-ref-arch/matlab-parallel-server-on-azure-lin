@@ -11,7 +11,7 @@ exec 1>>"$LOG_FILE"
 exec 2>&1
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 TIMEOUT_SECONDS=600
 START_TIME=$(date +%s)
@@ -69,7 +69,7 @@ get_node_status_property() {
     local node_status_output
     local value
 
-    node_status_output=$("${MATLAB_ROOT}/toolbox/parallel/bin/nodestatus" -json) || { echo "Failed to get node status."; exit 1; }
+    node_status_output=$("${MATLAB_ROOT}/toolbox/parallel/bin/nodestatus" -json) || { echo "Failed to get node status." >&2; exit 1; }
     value=$(echo "${node_status_output}" | jq -r --arg property "$property" '.jobManagers[0][$property]')
     echo "${value}"
 }
@@ -83,10 +83,17 @@ if [[ "${NODE_TYPE}" != "HEADNODE" ]]; then
     exit 0
 fi
 
+# The head node is assigned a role (and the mw-state tag) only when autoscaling or auto-termination is enabled.
+# Without the role, az login fails, so skip tagging.
+if [[ "${ENABLE_AUTOSCALING}" == "No" && "${TERMINATION_POLICY}" == "Disable auto-termination" ]]; then
+    echo "Autoscaling and auto-termination are disabled. Skipping mw-state tagging."
+    exit 0
+fi
+
 calculate_elapsed_time
 while [[ "${ELAPSED_TIME}" -lt "${TIMEOUT_SECONDS}" ]]; do
-    status=$(get_node_status_property "status") || exit $?
-    
+    status=$(get_node_status_property "status")
+
     if [[ "${status}" != "running" ]]; then
         echo "JobManager's status is not 'running'. Current status: ${status}"
         sleep 10
@@ -94,11 +101,14 @@ while [[ "${ELAPSED_TIME}" -lt "${TIMEOUT_SECONDS}" ]]; do
         continue
     fi
 
-    #if autoscaling is not enabled, check for atleast one worker
-    if [[ "${ENABLE_AUTOSCALING}" == "No" && $(get_node_status_property "numWorkers") -lt 1 ]]; then
-        sleep 10
-        calculate_elapsed_time
-        continue
+    #if autoscaling is not enabled and workers were requested, check for atleast one worker
+    if [[ "${ENABLE_AUTOSCALING}" == "No" && "${DESIRED_CAPACITY}" -gt 0 ]]; then
+        num_workers=$(get_node_status_property "numWorkers")
+        if [[ "${num_workers}" -lt 1 ]]; then
+            sleep 10
+            calculate_elapsed_time
+            continue
+        fi
     fi
 
     if apply_tags "mw-state=ready"; then 
@@ -112,4 +122,5 @@ done
 if [[ "${ELAPSED_TIME}" -ge "${TIMEOUT_SECONDS}" && "${TAGS_APPLIED}" == false ]]; then
     echo "Timeout reached after ${TIMEOUT_SECONDS} seconds without applying tags."
     apply_tags "mw-state=timeout"
+    exit 1
 fi

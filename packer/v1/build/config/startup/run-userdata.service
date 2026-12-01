@@ -1,7 +1,10 @@
-# Copyright 2022-2024 The MathWorks, Inc.
+# Copyright 2022-2026 The MathWorks, Inc.
 
 # This service runs the userdata at every reboot of the headnode for MATLAB Parallel Server.
 # Running the userdata configures and starts MJS on headnode boot.
+# Note: We do not configure cloud-init to run the user-data every boot because it only
+# ever runs a snapshot of the user-data configured at the first boot and does not pick
+# up updates to the user-data script that might happen on a redeployment
 
 [Unit]
 Description=Service to trigger the userdata at every reboot of the MATLAB Parallel Server headnode.
@@ -11,7 +14,7 @@ After=default.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/bash -c "curl -s -H Metadata:true --noproxy '*' 'http://169.254.169.254/metadata/instance/compute/userData?api-version=2021-01-01&format=text' | base64 -d | bash"
+ExecStart=/bin/bash -c "set -o pipefail; curl -sf --retry 3 --retry-connrefused -H Metadata:true --noproxy '*' 'http://169.254.169.254/metadata/instance/compute/userData?api-version=2021-01-01&format=text' | base64 -d | bash"
 TimeoutStartSec=0
 
 [Install]

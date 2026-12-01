@@ -13,7 +13,7 @@
 # For more details, see: https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-name-resolution-for-vms-and-role-instances?tabs=redhat#name-resolution-that-uses-your-own-dns-server
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 # Setup default DNS search domain, in case a custom DNS server is being used in the Virtual network
 if [[ -z "${CUSTOM_DNS_SUFFIX}" ]]; then

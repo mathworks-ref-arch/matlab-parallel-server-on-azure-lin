@@ -9,8 +9,7 @@ set -x
 # Clear build configuration files
 sudo rm -rf /var/tmp/config/
 
-# Clear packer home directory
-sudo rm -rf /home/packer/
+# The final deprovisioner removes the build account and its home directory.
 
 # Clear SSH host keys
 sudo rm -f /etc/ssh/ssh_host_*_key*

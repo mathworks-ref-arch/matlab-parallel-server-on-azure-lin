@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from typing import Dict, NamedTuple, Set
+from typing import Dict, NamedTuple, Optional, Set
 
 # Limit the number of concurrent calls to MJS
 MJS_SEM = asyncio.Semaphore(20)
@@ -16,6 +16,35 @@ STOPWORKER_TIMEOUT = 25
 
 # Seconds to wait for nodestatus execution
 NODESTATUS_TIMEOUT = 15
+
+# Seconds to wait for synchronous MJS command-line tools (resize, mjs,
+# stopworker, etc.) to complete. Without a bound, a single unresponsive command
+# blocks the cluster management task indefinitely
+SUBPROCESS_TIMEOUT = 15
+
+
+def _run_with_timeout(
+    args, timeout: int = SUBPROCESS_TIMEOUT, **kwargs
+) -> Optional[subprocess.CompletedProcess]:
+    """Run a subprocess with a timeout, logging and returning None if it expires.
+
+    Wraps subprocess.run so that a hung command-line tool cannot block the
+    cluster management program forever. Callers treat a None result as a
+    failure and fall back to their usual safe default.
+
+    Args:
+        args: Command and arguments passed through to subprocess.run.
+        timeout (int): Seconds to wait before terminating the command.
+        **kwargs: Additional keyword arguments forwarded to subprocess.run.
+
+    Returns:
+        The CompletedProcess on success, or None if the command timed out.
+    """
+    try:
+        return subprocess.run(args, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        print(f"Command {args} timed-out after {timeout}s.", file=sys.stderr)
+        return None
 
 
 class ClusterCapacity(NamedTuple):
@@ -128,7 +157,9 @@ class AbstractOSInterface(ABC):
         executable = self._get_resize_executable()
         args = ["update", maxworkers_flag, str(maximum_workers)]
 
-        result = subprocess.run([executable, *args], capture_output=True)
+        result = _run_with_timeout([executable, *args], capture_output=True)
+        if result is None:
+            return False
         if result.returncode != 0:
             print(result.stdout, file=sys.stderr)
 
@@ -143,10 +174,19 @@ class AbstractOSInterface(ABC):
         Returns:
             nodes_stopped (Set[str]): Hostname of nodes that were stoppped.
         """
+        if not nodes_hostnames:
+            return set()
+        
         hostnames = list(nodes_hostnames)
-        tasks = [self._stop_workers_on_node(host) for host in hostnames]
 
-        results = asyncio.get_event_loop().run_until_complete(asyncio.gather(*tasks))
+        async def _run():
+            # async function to be wrapped under asyncio.run(). asyncio.gather()
+            # needs a requires a running event loop to schedule the coroutines.
+            # Using this wrapper with run() ensures that the loop is created first
+            tasks = [self._stop_workers_on_node(host) for host in hostnames]
+            return await asyncio.gather(*tasks, return_exceptions=True)
+        
+        results = asyncio.run(_run())
 
         # Make sure the workers actually stopped.
         current_hosts = self.get_worker_nodes()
@@ -166,9 +206,11 @@ class AbstractOSInterface(ABC):
         """
         mjs_executable = self._get_mjs_executable()
         args = ["status"]
-        process = subprocess.run(
+        process = _run_with_timeout(
             [mjs_executable, *args], capture_output=True, text=True
         )
+        if process is None:
+            return False
         if "MATLAB Parallel Server is running" in process.stdout:
             return True
         return False
@@ -181,10 +223,12 @@ class AbstractOSInterface(ABC):
         """
         nodestatus_executable = self._get_nodestatus_executable()
         args = ["-json"]
-        result = subprocess.run(
+        result = _run_with_timeout(
             [nodestatus_executable, *args], capture_output=True, text=True
         )
 
+        if result is None:
+            return False
         if result.returncode != 0:
             print(result.stdout, file=sys.stderr)
             return False
@@ -211,8 +255,10 @@ class AbstractOSInterface(ABC):
         if not self.is_mjs_running():
             return True
         args = ["stop", "-cleanPreserveJobs"]
-        result = subprocess.run([mjs_executable, *args], capture_output=True, text=True)
-        if result.returncode != 0:
+        result = _run_with_timeout(
+            [mjs_executable, *args], capture_output=True, text=True
+        )
+        if result is None or result.returncode != 0:
             return False
 
         return True
@@ -230,10 +276,10 @@ class AbstractOSInterface(ABC):
             if data:
                 jobmanager = data["name"]
                 args = ["-name", jobmanager, "-cleanPreserveJobs"]
-                result = subprocess.run(
+                result = _run_with_timeout(
                     [stop_jobmanager_executable, *args], capture_output=True, text=True
                 )
-                if result.returncode != 0:
+                if result is None or result.returncode != 0:
                     return False
         return True
 
@@ -247,7 +293,9 @@ class AbstractOSInterface(ABC):
         executable = self._get_stopworker_executable()
         args = ['-all']
 
-        result = subprocess.run([executable, *args], capture_output=True)
+        result = _run_with_timeout([executable, *args], capture_output=True)
+        if result is None:
+            return False
         if result.returncode == 0:
             return True
 
@@ -295,7 +343,9 @@ class AbstractOSInterface(ABC):
         executable = self._get_resize_executable()
         args = ["status"]
 
-        result = subprocess.run([executable, *args], capture_output=True)
+        result = _run_with_timeout([executable, *args], capture_output=True)
+        if result is None:
+            return None
         if result.returncode == 0:
             output = json.loads(result.stdout)
             if output["jobManagers"]:
@@ -330,10 +380,19 @@ class AbstractOSInterface(ABC):
             workergroup_status (Dict[str, str]): Mapping between hostname
             and status.
         """
+        # Return early if no hostnames provided
+        if not nodes_hostnames:
+            return {}
+        
         hostnames = list(nodes_hostnames)
-        tasks = [self._get_workergroup_status(host) for host in hostnames]
+        async def _run():
+            # async function to be wrapped under asyncio.run(). asyncio.gather()
+            # needs a requires a running event loop to schedule the coroutines.
+            # Using this wrapper with run() ensures that the loop is created first
+            tasks = [self._get_workergroup_status(host) for host in hostnames]
+            return await asyncio.gather(*tasks, return_exceptions=True)
 
-        results = asyncio.get_event_loop().run_until_complete(asyncio.gather(*tasks))
+        results = asyncio.run(_run())
 
         statuses = {host: status for host, status in zip(hostnames, results)}
 
@@ -371,6 +430,8 @@ class AbstractOSInterface(ABC):
                     print(stdout, stderr, file=sys.stderr)
 
             except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
                 print(
                     f"Command {executable} {args} timed-out after "
                     f"{NODESTATUS_TIMEOUT}s.",
@@ -409,7 +470,9 @@ class AbstractOSInterface(ABC):
                 else:
                     print(stdout, stderr, file=sys.stderr)
 
-            except asyncio.TimeoutError as te:
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
                 print(
                     f"Command {executable} {args} timed-out after "
                     f"{STOPWORKER_TIMEOUT}s.",

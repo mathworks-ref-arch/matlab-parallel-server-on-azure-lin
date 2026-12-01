@@ -3,7 +3,7 @@
 # Copyright 2022-2026 The MathWorks, Inc.
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 
 # This script defines MATLAB Job Scheduler Startup Parameters
@@ -99,7 +99,8 @@ if [[ ${NODE_TYPE} == 'HEADNODE' ]]; then
         echo 'WARNING: Auto-Resizing is only available for R2022a and later.'
     fi
     # Apply the autoscaling setting to the cluster management data file.
-    jq --argjson flag "$autoscaling_flag" '.config.autoscaling_enabled=$flag' ${CLUSTER_MANAGEMENT_DATA_FILE} > temp.json && mv temp.json ${CLUSTER_MANAGEMENT_DATA_FILE}
+    jq --argjson flag "$autoscaling_flag" '.config.autoscaling_enabled=$flag' ${CLUSTER_MANAGEMENT_DATA_FILE} > temp.json
+    mv temp.json ${CLUSTER_MANAGEMENT_DATA_FILE}
 fi
 
 # Set scheduling algorithm for the job manager
@@ -122,7 +123,7 @@ if [[ ${NODE_TYPE} == 'HEADNODE' ]]; then
 else
     echo "${HEADNODE_LOCAL_IP} ${HEADNODE_HOSTNAME}" >> /etc/hosts
     # Hostname of the worker node
-    MJS_HOSTNAME="${WORKER_INTERNAL_HOSTNAME}"
+    MJS_HOSTNAME="${INTERNAL_HOSTNAME}"
 fi
 
 edit_mjs_def 'HOSTNAME' "${MJS_HOSTNAME}"

@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 
-# Copyright 2022-2024 The MathWorks, Inc.
+# Copyright 2022-2026 The MathWorks, Inc.
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 if [[ -n ${MATLAB_ROOT} ]]; then
-    ${MATLAB_ROOT}/bin/glnxa64/MATLABStartupAccelerator 64 ${MATLAB_ROOT} /usr/local/etc/msa/msa.ini /var/log/msa.log
-    echo 'Warm up done.'
+    if ${MATLAB_ROOT}/bin/glnxa64/MATLABStartupAccelerator 64 ${MATLAB_ROOT} /usr/local/etc/msa/msa.ini /var/log/msa.log; then
+        echo 'Warm up done.'
+    else
+        echo 'WARNING: MATLAB warm-up failed. Continuing without it.'
+    fi
 fi
 
 # assigne latest timestamp to toolbox cache to ensure it is picked up by MATLAB

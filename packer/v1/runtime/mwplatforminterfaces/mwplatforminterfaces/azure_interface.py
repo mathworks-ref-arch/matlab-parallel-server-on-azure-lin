@@ -7,13 +7,14 @@ from .cloud_interface import (
     IDLE_TIMEOUT_DEFAULT,
 )
 
-from azure.core.exceptions import HttpResponseError
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from azure.identity import ManagedIdentityCredential
 from azure.mgmt.compute import ComputeManagementClient
 from azure.mgmt.resource import ResourceManagementClient
 from azure.mgmt.network import NetworkManagementClient
 from azure.mgmt.resource.resources.models import TagsPatchResource
 from azure.mgmt.compute.models import (
+    VirtualMachine,
     VirtualMachineScaleSet,
     VirtualMachineScaleSetVM,
     VirtualMachineScaleSetVMInstanceRequiredIDs,
@@ -22,7 +23,7 @@ from azure.mgmt.compute.models import (
 import requests
 import sys, re
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Union
 
 IMDS_URL = "http://169.254.169.254"
 
@@ -54,8 +55,9 @@ class AzureInterface(AbstractCloudInterface):
     _workers_per_node: int
 
     def __init__(
-        self, custom_dns_suffix: str = None, 
+        self, custom_dns_suffix: str = None,
         use_private_ip_mapping: str = None,
+        proxy_vm_name: str = None,
     ) -> None:
         """Create AzureInterface object and set all necessary attributes.
 
@@ -65,18 +67,11 @@ class AzureInterface(AbstractCloudInterface):
         The headnode virtual machine and the Virtual Machine Scale Set
         are found in the resource group.
         """
-        # Reading instance metadata.
-        def get_imds(query: str) -> Any:
-            url = f"{IMDS_URL}{query}?api-version=2021-02-01"
-            headers = {"Metadata": "True"}
-            proxies = {"http": None, "https": None}
-            return requests.get(url, headers=headers, proxies=proxies).json()
-
         # Turn headnode tags from a string into a dictionary
         def get_headnode_tags_dict(tags: str) -> dict:
             return dict(pair.split(":", 1) for pair in tags.split(";") if ":" in pair)
 
-        data = get_imds("/metadata/instance/compute")
+        data = self._get_imds_data("/metadata/instance/compute")
 
         # Setting all necessary attributes
         identity = ManagedIdentityCredential()
@@ -109,6 +104,30 @@ class AzureInterface(AbstractCloudInterface):
         self._custom_dns_suffix = custom_dns_suffix
 
         self._use_private_ip_mapping = use_private_ip_mapping
+
+        self._proxy_vm_name = proxy_vm_name
+
+    @staticmethod
+    def _get_imds_data(query: str) -> Any:
+        """Helper to fetch data from IMDS."""
+        url = f"{IMDS_URL}{query}?api-version=2021-02-01"
+        headers = {"Metadata": "True"}
+        proxies = {"http": None, "https": None}
+        return requests.get(url, headers=headers, proxies=proxies).json()
+
+    @staticmethod
+    def get_vm_resource_name() -> str:
+        """Get the VM resource name from IMDS.
+        
+        Returns:
+            name (str): The name of the VM, or None if retrieval fails.
+        """
+        try:
+            data = AzureInterface._get_imds_data("/metadata/instance/compute")
+            return data.get("name")
+        except Exception as e:
+            print(f"Failed to retrieve VM resource name from IMDS: {e}", file=sys.stderr)
+            return None
 
     def get_cloud_capacity(self) -> CloudCapacity:
         """Get the Virtual Machine Scale Set capacity info
@@ -371,24 +390,83 @@ class AzureInterface(AbstractCloudInterface):
         return set()
 
     @staticmethod
-    def is_spot_instance_marked_for_removal() -> bool:
-        """Checks whether the Spot instance node will be removed by Azure.
-        Achieves this by retrieving the status from VM event notification service.
+    def is_spot_instance_marked_for_removal(current_vm_name: str) -> bool:
+        """Checks whether the given VM is marked for removal by Azure.
+
+        Filters by the 'Resources' field in each event to ensure we only
+        act on events targeting the current VM. This is necessary because
+        Azure delivers Scheduled Events to all VMs in the same Placement
+        Group.
+
+        Args:
+            current_vm_name: VM resource name from IMDS e.g. 
+            'parallelserver-vmss_1'.
+            Must match the ARM resource name, not the OS
+            computer name.
+
         Returns:
-            True: When the Spot instance is identified by the cloud provider
-            to be removed.
-            False: When the Spot instance is not marked for removal
-            by the cloud provider.
+            True: This VM is flagged for removal.
+            False: Not flagged, or all events target other VMs.
         """
-
         events_data = AzureInterface._get_azure_vm_scheduled_events()
+        if not events_data or 'Events' not in events_data:
+            return False
 
-        if events_data and "Events" in events_data:
-            for event in events_data["Events"]:
-                if event["EventType"] == "Preempt" and event["ResourceType"] == "VirtualMachine":
-                    print(f"Spot instance marked for eviction: {event}")
-                    return True
+        for event in events_data['Events']:
+            if event.get('EventType') != 'Preempt':
+                continue
+
+            resources = event.get('Resources', [])
+
+            if current_vm_name not in resources:
+                print(f'Ignoring Preempt event {event.get("EventId")} — '
+                    f'targets {resources}, '
+                    f'not this VM ({current_vm_name}).')
+                continue
+
+            print(f'Spot instance marked for eviction: {event}')
+            return True
+
         return False
+
+    def deallocate_proxy_vm(self) -> bool:
+        """Request deallocation without polling; check progress on later runs.
+
+        Return True if the proxy is deallocating, deallocated, not configured, or
+        not found.
+        """
+        if not self._proxy_vm_name:
+            print("> No proxy VM configured, skipping deallocation.")
+            return True
+
+        try:
+            vm = self._compute_client.virtual_machines.get(
+                self._resource_group, self._proxy_vm_name, expand="instanceView"
+            )
+            power_state = self._get_power_state(vm)
+            if power_state in ("deallocating", "deallocated"):
+                print(f"> Proxy VM is {power_state}: {self._proxy_vm_name}")
+                return True
+            if power_state is None:
+                print("~ Could not determine the proxy VM power state.", file=sys.stderr)
+                return False
+
+            self._compute_client.virtual_machines.begin_deallocate(
+                self._resource_group, self._proxy_vm_name, polling=False
+            )
+            print(f"> Requested proxy VM deallocation: {self._proxy_vm_name}")
+
+        except ResourceNotFoundError:
+            print(
+                f"~ Proxy VM not found, skipping deallocation: {self._proxy_vm_name}",
+                file=sys.stderr,
+            )
+            return True
+        except HttpResponseError as e:
+            print(e, file=sys.stderr)
+
+        return False
+    
 
     def deallocate_headnode(self) -> bool:
         try:
@@ -459,7 +537,9 @@ class AzureInterface(AbstractCloudInterface):
 
         return []
     
-    def _get_power_state(self, vm: VirtualMachineScaleSetVM) -> Optional[str]:
+    def _get_power_state(
+        self, vm: Union[VirtualMachine, VirtualMachineScaleSetVM]
+    ) -> Optional[str]:
         """Extract PowerState from instance view statuses.
            Instance View contains statuses in the form 
            'PowerState/running', etc.

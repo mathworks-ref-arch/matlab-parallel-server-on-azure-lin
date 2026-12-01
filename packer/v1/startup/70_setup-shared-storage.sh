@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-# Copyright 2024 The MathWorks, Inc.
+# Copyright 2024-2026 The MathWorks, Inc.
 
 PS4='+ [\d \t] '
-set -x
+set -ex
 
 # This script configures the shared storage similar to:
 # https://www.mathworks.com/help/cloudcenter/ug/cluster-file-system-and-storage.html
@@ -29,14 +29,14 @@ if [[ ! -f "$cred_file" ]]; then
 fi
 
 # Mount persisted file share if it exists
-if [[ $(az storage share exists --name "${PERSISTED_FILESHARE_NAME}" --output tsv) == "True" ]]; then
+PERSISTED_FILESHARE_EXISTS=$(az storage share exists --name "${PERSISTED_FILESHARE_NAME}" --output tsv)
+if [[ "${PERSISTED_FILESHARE_EXISTS}" == "True" ]]; then
 
     echo "Persisted file share exists."
     mkdir -p "${PERSISTED_FILESHARE_MOUNT_PATH}"
 
     # Mount the persisted fileshare on this instance if not already mounted
-    mountpoint -q "${PERSISTED_FILESHARE_MOUNT_PATH}"
-    if [[ $? -ne 0 ]]; then
+    if ! mountpoint -q "${PERSISTED_FILESHARE_MOUNT_PATH}"; then
         mount -t cifs "//${AZURE_STORAGE_ACCOUNT}.file.core.windows.net/${PERSISTED_FILESHARE_NAME}" "${PERSISTED_FILESHARE_MOUNT_PATH}" -o credentials=$cred_file,dir_mode=0777,file_mode=0777,serverino,nosharesock,actimeo=30
     fi
 else
@@ -50,10 +50,13 @@ mkdir -p "${TEMPORARY_FILESHARE_MOUNT_PATH}"
 
 if [[ "${NODE_TYPE}" == "HEADNODE" ]]; then
     # Creating temporary file share if it does not exist in the storage account
-    if [[ $(az storage share exists --name "${TEMPORARY_FILESHARE_NAME}" --output tsv) == "False" ]]; then
+    TEMPORARY_FILESHARE_EXISTS=$(az storage share exists --name "${TEMPORARY_FILESHARE_NAME}" --output tsv)
+    if [[ "${TEMPORARY_FILESHARE_EXISTS}" == "False" ]]; then
         echo "Creating file share: ${TEMPORARY_FILESHARE_NAME}"
-        if [[ $(az storage share create --name "${TEMPORARY_FILESHARE_NAME}" --quota 100 --output tsv) == "False" ]]; then
+        TEMPORARY_FILESHARE_CREATED=$(az storage share create --name "${TEMPORARY_FILESHARE_NAME}" --quota 100 --output tsv)
+        if [[ "${TEMPORARY_FILESHARE_CREATED}" == "False" ]]; then
             echo "Failed to create file share."
+            exit 1
         fi
     else
         echo "Using existing file share: ${TEMPORARY_FILESHARE_NAME}"
@@ -67,15 +70,12 @@ end=$((SECONDS+600))
 
 while true; do
     # Check if the mount point is already mounted
-    mountpoint -q "${TEMPORARY_FILESHARE_MOUNT_PATH}"
-    if [[ $? -eq 0 ]]; then
+    if mountpoint -q "${TEMPORARY_FILESHARE_MOUNT_PATH}"; then
         echo "Storage is already mounted."
         break
     else
-        # Attempt to mount the storage
-        mount -t cifs "//${AZURE_STORAGE_ACCOUNT}.file.core.windows.net/${TEMPORARY_FILESHARE_NAME}" "${TEMPORARY_FILESHARE_MOUNT_PATH}" -o credentials=$cred_file,dir_mode=0777,file_mode=0777,serverino,nosharesock,actimeo=30
-        # Check if the mount was successful
-        if [[ $? -eq 0 ]]; then
+        # Attempt to mount the storage and check if the mount was successful
+        if mount -t cifs "//${AZURE_STORAGE_ACCOUNT}.file.core.windows.net/${TEMPORARY_FILESHARE_NAME}" "${TEMPORARY_FILESHARE_MOUNT_PATH}" -o credentials=$cred_file,dir_mode=0777,file_mode=0777,serverino,nosharesock,actimeo=30; then
             echo "Storage mounted successfully."
             break
         else
@@ -86,6 +86,6 @@ while true; do
     # Check if 10 minutes have passed
     if [[ $SECONDS -ge $end ]]; then
         echo "Timeout reached. Failed to mount storage within 10 minutes."
-        break
+        exit 1
     fi
 done

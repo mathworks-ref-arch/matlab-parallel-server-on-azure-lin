@@ -48,7 +48,7 @@
       }
     },
     "headnodeVMSize": {
-      "defaultValue": "Standard_D4s_v3",
+      "defaultValue": "Standard_D4ls_v5",
       "type": "String",
       "metadata": {
         "description": "Azure virtual machine (VM) size to use for the head node, which runs the job manager. No workers are started on this node, so this can be a smaller VM type than the worker nodes. By default, the heap memory for the job manager is set between 1024 MiB and a maximum of half of the VM memory, depending on the total number of MATLAB workers. See https://learn.microsoft.com/azure/virtual-machines/sizes for a list of VMs."
@@ -82,12 +82,12 @@
       }
     },
     "sharedPersistedStorage": {
-      "defaultValue": 100,
+      "defaultValue": 0,
       "minValue": 0,
       "maxValue": 102400,
       "type": "Int",
       "metadata": {
-        "description": "Size in GB of the persisted storage to mount across the cluster. The storage has a default and minimum capacity of 100 GB and can expand to 100 TB. If set to 0, no persisted storage is created."
+        "description": "Size in GiB of the persisted storage to mount across the cluster. The storage has a minimum capacity of 100 GiB and can expand to 100 TiB. If set to a value less than 100, no persisted storage is created."
       }
     },
     "virtualNetworkResourceID": {
@@ -104,22 +104,23 @@
         "description": "(Optional) Name of an existing subnet within your chosen virtual network to deploy your cluster into. Required if a Virtual Network Resource ID is specified."
       }
     },
-    "createPublicIPAddress": {
-      "defaultValue": "Yes",
+    "clientConnectivity": {
+      "defaultValue": "Public",
       "type": "String",
       "allowedValues": [
-        "Yes",
-        "No"
+        "Public",
+        "Private",
+        "Proxy"
       ],
       "metadata": {
-        "description": "Choose whether to attach Public IPv4 addresses to the head-node and worker nodes. For details about using a private network configuration, see [Configure Private Network](#configure-private-network)."
+        "description": "Configures how MATLAB clients connect to the cluster. Public: All cluster nodes are public. MATLAB clients connect to them over the internet. Private: All cluster nodes are private. To use this option, client networks must have an existing connection to Azure. Proxy: Cluster nodes are private; a standalone Public VM is deployed in the cluster VNET that forwards traffic from MATLAB clients to the cluster and vice-versa. Requires MATLAB R2026a or later. For details, see https://github.com/mathworks-ref-arch/matlab-parallel-server-on-azure-lin/tree/master/releases/R2026a#configure-client-connectivity"
       }
     },
     "clientIPAddressList": {
       "type": "string",
       "defaultValue": "",
       "metadata": {
-        "description": "A list of comma separated IP address ranges that can be used to access the license manager. These must be valid IP CIDR ranges of the form x.x.x.x/x. Use the value <your_client_ip_address>/32 to restrict access to only your computer."
+        "description": "A list of comma separated IP address ranges that can be used to access the cluster (and Proxy VM, if enabled). These must be valid IP CIDR ranges of the form x.x.x.x/x. Use the value <your_client_ip_address>/32 to restrict access to only your computer. Must not be empty when client connectivity is set to Public or Proxy."
       }
     },
     "customDNSSearchSuffix": {
@@ -257,6 +258,7 @@
     "addressPrefix": "10.0.0.0/16",
     "subnetPrefix": "10.0.0.0/24",
     "allowDefaultInternetAccess": true,
+    "proxyVMSize": "Standard_B2als_v2",
     "newOrExistingVirtualNetwork": "[if(empty(replace(parameters('virtualNetworkResourceID'),' ','')),'New','Existing')]",
     "virtualNetworkCreateName": "[concat(variables('namingPrefix'), '-vnet')]",
     "subnetCreateName": "[concat(variables('namingPrefix'), '-subnet')]",
@@ -265,12 +267,12 @@
     "subnetRef": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('virtualNetworkName'), variables('subnetName'))]",
     "subnet": "[if(equals(variables('newOrExistingVirtualNetwork'),'New'),variables('subnetRef'),concat(parameters('virtualNetworkResourceID'), '/subnets/', parameters('subnetName')))]",
     "cuaTrackingNum": "pid-bcfd52e4-d2d7-4ca3-ba20-9a37f7f85c5f-partnercenter",
-    "headnodeMachineName": "[concat(variables('fixedPrefix'), '-headnode')]",
-    "vmssName": "[concat(variables('fixedPrefix'), '-vmss')]",
+    "headnodeMachineName": "[concat('headnode', variables('resourceGroupUniqueString'))]",
+    "vmssName": "[concat('worker', variables('resourceGroupUniqueString'))]",
     "publisher": "mathworks-inc",
     "offer": "matlab-parallel-server-ref-arch-vm-offer",
     "sku": "matlab-parallel-server-ref-arch-r2026b-vm-sku",
-    "version": "20262.0.1259366",
+    "version": "20262.0.1436255",
     "imageResourceID": {
       "id": "[parameters('imageID')]"
     },
@@ -311,28 +313,36 @@
     },
     "publicIPPostfix": "pub",
     "headnodeIPName": "[concat(variables('namingPrefix'), variables('publicIPPostfix'))]",
-    "dnsLabelPrefix": "[concat('azure-', variables('resourceGroupUniqueString'))]",
-    "vmssDNSLabel": "[concat(variables('vmssName'), variables('dnsLabelPrefix'))]",
+    "vmssDNSLabel": "[concat(variables('vmssName'), '-azure')]",
     "publicIpTimeout": "20",
     "networkInterfacePostfix": "nic",
     "networkInterfaceName": "[concat(variables('headnodeMachineName'), variables('networkInterfacePostfix'))]",
     "publicIpConfigPostfix": "ipConfig",
     "networkSecurityGroupName": "[concat(variables('namingPrefix'), '-nsg')]",
-    "totalPorts": "[add(7, mul(4, parameters('numWorkersPerNode')))]",
+    "totalPorts": "[add(9, mul(4, parameters('numWorkersPerNode')))]",
     "startPort": 27350,
-    "finalPort": "[add(variables('startPort'), variables('totalPorts'))]",
+    "finalPort": "[sub(add(variables('startPort'), variables('totalPorts')), 1)]",
     "storageAccountName": "[concat('mwstorage', variables('resourceGroupUniqueString'))]",
     "sharedStorageAccountSku": {
       "name": "Premium_LRS",
       "tier": "Premium"
     },
-    "enablePublicIP": "[equals(parameters('createPublicIPAddress'), 'Yes')]",
     "customDNSSuffix": "[trim(parameters('customDNSSearchSuffix'))]",
     "customDNSEnabled": "[not(empty(variables('customDNSSuffix')))]",
     "customHeadNodeName": "[concat(variables('headnodeMachineName'), '.', variables('customDNSSuffix'))]",
+    "enableProxy": "[equals(parameters('clientConnectivity'), 'Proxy')]",
+    "enablePublicIP": "[equals(parameters('clientConnectivity'), 'Public')]",
+    "proxyPort": "1080",
+    "proxyVMName": "[concat('mjsproxy-', variables('resourceGroupUniqueString'))]",
+    "proxyFQDN": "[concat(variables('proxyVMName'), '.', resourceGroup().location, '.cloudapp.azure.com')]",
+    "proxyTemplateLink": "https://raw.githubusercontent.com/mathworks-ref-arch/iac-building-blocks/refs/heads/main/azure-building-blocks/parallelserver-proxy/v1.0.0/parallelserverproxy-deploy.json",
+    "proxyDeploymentName": "deploy-mjs-proxy",
+    "proxyFileShareName": "shared",
+    "proxyCertPath": "cluster/cert",
+    "proxyBinaryPath": "cluster/parallelserverproxy-glnxa64.tar.gz",
     "userDataScript": [
       "#!/usr/bin/env bash",
-      "# Copyright 2024-2025 The MathWorks, Inc.",
+      "# Copyright 2024-2026 The MathWorks, Inc.",
       "",
       "# Redirect all output to a log file",
       "mkdir -p /var/log/mathworks",
@@ -351,7 +361,7 @@
       "[concat('export SCHEDULING_ALGORITHM=', parameters('MJSSchedulingAlgorithm'))]",
       "[concat('export AZURE_STORAGE_ACCOUNT=', variables('storageAccountName'))]",
       "[concat('export CUSTOM_DNS_SUFFIX=', variables('customDNSSuffix'))]",
-      "[concat('export ENABLE_PUBLIC_IP=', parameters('createPublicIPAddress'))]",
+      "[concat('export CLIENT_CONNECTIVITY=''', parameters('clientConnectivity'), '''')]",
       "[concat('export OPTIONAL_USER_COMMAND=''', base64(parameters('optionalUserCommand')), '''')]",
       "[concat('export CLUSTER_LOG_LEVEL=', parameters('ClusterLogLevel'))]",
       "{{NODE_SPECIFIC_PARAMETERS}}",
@@ -360,13 +370,20 @@
       "if [[ -r ${STARTUP_FOLDER}/.env ]]; then",
       "    set -o allexport",
       "    source ${STARTUP_FOLDER}/.env",
+      "    source ${STARTUP_FOLDER}/setup-mjs-hostname.sh",
       "    set +o allexport",
       "fi",
       "# Decode and execute the optional user command",
       "if [[ -n \"${OPTIONAL_USER_COMMAND}\" ]]; then",
       "    echo 'Decoding and executing optional user command...'",
       "    DECODED_COMMAND=$(echo ${OPTIONAL_USER_COMMAND} | base64 --decode)",
-      "    eval \"${DECODED_COMMAND}\"",
+      "    # Redirect stdin so the command cannot consume the rest of this script when it is piped into bash.",
+      "    eval \"${DECODED_COMMAND}\" < /dev/null",
+      "    USER_COMMAND_EXIT_CODE=$?",
+      "    if [[ ${USER_COMMAND_EXIT_CODE} -ne 0 ]]; then",
+      "        echo \"Optional user command failed with exit code ${USER_COMMAND_EXIT_CODE}.\"",
+      "        exit ${USER_COMMAND_EXIT_CODE}",
+      "    fi",
       "    source /etc/profile",
       "fi",
       "",
@@ -379,7 +396,9 @@
       "[concat('export ENABLE_AUTOSCALING=', parameters('enableAutoscaling'))]",
       "[concat('export MAX_NODES=', parameters('maxWorkerNodes'))]",
       "[concat('export DESIRED_CAPACITY=', parameters('numWorkerNodes'))]",
-      "[concat('export TERMINATION_POLICY=\"', variables('terminationPolicy'), '\"')]"
+      "[concat('export TERMINATION_POLICY=\"', variables('terminationPolicy'), '\"')]",
+      "[concat('export PROXY_PORT=', variables('proxyPort'))]",
+      "[concat('export PROXY_VM_NAME=', if(variables('enableProxy'), variables('proxyVMName'), ''))]"
     ],
     "startupParametersWorker": [
       "export NODE_TYPE='WORKER'",
@@ -418,7 +437,7 @@
       "Microsoft.Compute/virtualMachines/read",
       "Microsoft.Compute/virtualMachines/deallocate/action"
     ],
-    "clusterManagementPermissions": "[if(and(not(variables('enablePublicIP')), not(variables('customDNSEnabled'))), concat(variables('vmssManagementPermissions'), variables('vmssNicReadPermission')), variables('vmssManagementPermissions'))]",
+    "clusterManagementPermissions": "[concat(variables('vmssManagementPermissions'), variables('vmssNicReadPermission'))]",
     "defaultSecurityRules": [
       {
         "name": "default-allow-ssh",
@@ -445,19 +464,6 @@
           "sourcePortRange": "*",
           "destinationAddressPrefix": "*"
         }
-      },
-      {
-        "name": "allow-internal-traffic",
-        "properties": {
-          "priority": 1020,
-          "sourceAddressPrefix": "VirtualNetwork",
-          "protocol": "Tcp",
-          "destinationPortRange": "*",
-          "access": "Allow",
-          "direction": "Inbound",
-          "sourcePortRange": "*",
-          "destinationAddressPrefix": "VirtualNetwork"
-        }
       }
     ]
   },
@@ -465,7 +471,7 @@
     {
       "condition": "[equals(variables('newOrExistingVirtualNetwork'),'New')]",
       "type": "Microsoft.Network/virtualNetworks",
-      "apiVersion": "2023-04-01",
+      "apiVersion": "2025-09-01",
       "name": "[variables('virtualNetworkName')]",
       "location": "[resourceGroup().location]",
       "tags": "[variables('tagsForAll')]",
@@ -492,21 +498,21 @@
       "sku": {
         "name": "Standard"
       },
-      "apiVersion": "2023-04-01",
+      "apiVersion": "2025-09-01",
       "name": "[variables('headnodeIPName')]",
       "location": "[resourceGroup().location]",
       "tags": "[variables('tagsForAll')]",
       "properties": {
         "publicIPAllocationMethod": "Static",
         "dnsSettings": {
-          "domainNameLabel": "[concat(variables('headnodeMachineName'), variables('dnsLabelPrefix'))]"
+          "domainNameLabel": "[concat(variables('headnodeMachineName'), '-azure')]"
         },
         "idleTimeoutInMinutes": "[variables('publicIpTimeout')]"
       }
     },
     {
       "type": "Microsoft.Storage/storageAccounts",
-      "apiVersion": "2023-01-01",
+      "apiVersion": "2026-06-01",
       "name": "[variables('storageAccountName')]",
       "location": "[resourceGroup().location]",
       "tags": "[variables('tagsForAll')]",
@@ -546,7 +552,7 @@
     },
     {
       "type": "Microsoft.Storage/storageAccounts/fileServices",
-      "apiVersion": "2023-01-01",
+      "apiVersion": "2026-06-01",
       "name": "[concat(variables('storageAccountName'), '/default')]",
       "dependsOn": [
         "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
@@ -575,22 +581,22 @@
     },
     {
       "type": "Microsoft.Storage/storageAccounts/fileServices/shares",
-      "apiVersion": "2023-01-01",
+      "apiVersion": "2026-06-01",
       "name": "[concat(variables('storageAccountName'), '/default/persisted')]",
-      "condition": "[greaterOrEquals(parameters('sharedPersistedStorage'), 1)]",
+      "condition": "[greaterOrEquals(parameters('sharedPersistedStorage'), 100)]",
       "dependsOn": [
         "[resourceId('Microsoft.Storage/storageAccounts/fileServices', variables('storageAccountName'), 'default')]",
         "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountName'))]"
       ],
       "properties": {
         "accessTier": "Premium",
-        "shareQuota": "[if(and(greater(parameters('sharedPersistedStorage'), 0), less(parameters('sharedPersistedStorage'), 100)), 100, parameters('sharedPersistedStorage'))]",
+        "shareQuota": "[parameters('sharedPersistedStorage')]",
         "enabledProtocols": "SMB"
       }
     },
     {
       "type": "Microsoft.Storage/storageAccounts/fileServices/shares",
-      "apiVersion": "2023-01-01",
+      "apiVersion": "2026-06-01",
       "name": "[concat(variables('storageAccountName'), '/default/tmp')]",
       "dependsOn": [
         "[resourceId('Microsoft.Storage/storageAccounts/fileServices', variables('storageAccountName'), 'default')]",
@@ -604,7 +610,7 @@
     },
     {
       "type": "Microsoft.Network/networkSecurityGroups",
-      "apiVersion": "2023-04-01",
+      "apiVersion": "2025-09-01",
       "name": "[variables('networkSecurityGroupName')]",
       "location": "[resourceGroup().location]",
       "dependsOn": [
@@ -612,12 +618,12 @@
       ],
       "tags": "[variables('tagsForAll')]",
       "properties": {
-        "securityRules": "[if(empty(parameters('clientIPAddressList')), createArray(), variables('defaultSecurityRules'))]"
+        "securityRules": "[if(or(variables('enableProxy'), empty(parameters('clientIPAddressList'))), createArray(), variables('defaultSecurityRules'))]"
       }
     },
     {
       "type": "Microsoft.Network/networkInterfaces",
-      "apiVersion": "2023-04-01",
+      "apiVersion": "2025-09-01",
       "name": "[variables('networkInterfaceName')]",
       "location": "[resourceGroup().location]",
       "dependsOn": [
@@ -645,7 +651,7 @@
     },
     {
       "type": "Microsoft.Compute/virtualMachines",
-      "apiVersion": "2023-03-01",
+      "apiVersion": "2026-04-01",
       "name": "[variables('headnodeMachineName')]",
       "location": "[resourceGroup().location]",
       "dependsOn": [
@@ -678,7 +684,88 @@
             }
           ]
         },
-        "userData": "[base64(replace(join(variables('userDataScript'), '\n'), '{{NODE_SPECIFIC_PARAMETERS}}', concat(join(variables('startupParametersHeadnode'), '\n'), '\nexport AZURE_STORAGE_KEY=', listKeys(variables('storageAccountName'), '2024-01-01').keys[0].value, '\nexport HEADNODE_HOSTNAME=', if(variables('enablePublicIP'), reference(variables('headnodeIPName')).dnsSettings.fqdn, if(variables('customDNSEnabled'), variables('customHeadNodeName'), reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress)))))]"
+        "userData": "[base64(replace(join(variables('userDataScript'), '\n'), '{{NODE_SPECIFIC_PARAMETERS}}', concat(join(variables('startupParametersHeadnode'), '\n'), '\nexport AZURE_STORAGE_KEY=', listKeys(variables('storageAccountName'), '2026-06-01').keys[0].value, '\nexport HEADNODE_HOSTNAME=', if(variables('enableProxy'), reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress, if(variables('enablePublicIP'), reference(variables('headnodeIPName')).dnsSettings.fqdn, if(variables('customDNSEnabled'), variables('customHeadNodeName'), reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress))), '\nexport PROXY_HOSTNAME=', if(variables('enableProxy'), variables('proxyFQDN'), ''))))]"
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines/extensions",
+      "apiVersion": "2026-04-01",
+      "name": "[concat(variables('headnodeMachineName'), '/startup')]",
+      "location": "[resourceGroup().location]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Compute/virtualMachines/', variables('headnodeMachineName'))]",
+        "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceGroup().id, 'headnode-role'))]"
+      ],
+      "tags": {
+        "displayName": "startup"
+      },
+      "properties": {
+        "publisher": "Microsoft.Azure.Extensions",
+        "type": "CustomScript",
+        "typeHandlerVersion": "2.1",
+        "autoUpgradeMinorVersion": true,
+        "protectedSettings": {
+          "commandToExecute": "cloud-init status --wait > /dev/null; if [ $? -eq 1 ]; then echo 'Headnode startup failed.' >&2; FAILED_STEP=$(grep -h -e 'Optional user command failed' -e 'exited with return code' /var/log/mathworks/user-data.log /var/log/mathworks/startup.log 2>/dev/null | tail -n 1 | sed 's/^run-parts: //'); if [ -n \"$FAILED_STEP\" ]; then echo \"Failed step: $FAILED_STEP\" >&2; fi; echo 'Check log files under /var/log/mathworks and cloud-init output at /var/log/cloud-init-output.log on the head node.' >&2; exit 1; fi"
+        }
+      }
+    },
+    {
+      "condition": "[variables('enableProxy')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[variables('proxyDeploymentName')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks/', variables('virtualNetworkName'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts/', variables('storageAccountName'))]",
+        "[resourceId('Microsoft.Compute/virtualMachines/extensions', variables('headnodeMachineName'), 'startup')]"
+      ],
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "templateLink": {
+          "uri": "[variables('proxyTemplateLink')]",
+          "contentVersion": "1.0.0.0"
+        },
+        "parameters": {
+          "location": {
+            "value": "[resourceGroup().location]"
+          },
+          "subnetId": {
+            "value": "[variables('subnet')]"
+          },
+          "storageAccountName": {
+            "value": "[variables('storageAccountName')]"
+          },
+          "fileShareName": {
+            "value": "[variables('proxyFileShareName')]"
+          },
+          "certPath": {
+            "value": "[variables('proxyCertPath')]"
+          },
+          "proxyBinaryPath": {
+            "value": "[variables('proxyBinaryPath')]"
+          },
+          "proxyInstanceSize": {
+            "value": "[variables('proxyVMSize')]"
+          },
+          "adminUsername": {
+            "value": "[parameters('adminUsername')]"
+          },
+          "adminPassword": {
+            "value": "[parameters('adminPassword')]"
+          },
+          "proxyPort": {
+            "value": "[int(variables('proxyPort'))]"
+          },
+          "clientIPAddresses": {
+            "value": "[replace(parameters('clientIPAddressList'), ' ', '')]"
+          },
+          "tagsForAll": {
+            "value": "[variables('tagsForAll')]"
+          }
+        }
       }
     },
     {
@@ -713,13 +800,13 @@
       "tags": "[variables('tagsForAll')]",
       "properties": {
         "roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions/', variables('clusterManagementRoleName'))]",
-        "principalId": "[reference(resourceId('Microsoft.Compute/virtualMachines/', variables('headnodeMachineName')), '2023-03-01', 'Full').identity.principalId]",
+        "principalId": "[reference(resourceId('Microsoft.Compute/virtualMachines/', variables('headnodeMachineName')), '2026-04-01', 'Full').identity.principalId]",
         "principalType": "ServicePrincipal"
       }
     },
     {
       "type": "Microsoft.Compute/virtualMachineScaleSets",
-      "apiVersion": "2023-03-01",
+      "apiVersion": "2026-04-01",
       "name": "[variables('vmssName')]",
       "location": "[resourceGroup().location]",
       "dependsOn": [
@@ -783,13 +870,13 @@
               }
             ]
           },
-          "userData": "[base64(replace(join(variables('userDataScript'), '\n'), '{{NODE_SPECIFIC_PARAMETERS}}', concat(join(variables('startupParametersWorker'), '\n'), '\nexport AZURE_STORAGE_KEY=', listKeys(variables('storageAccountName'), '2024-01-01').keys[0].value, '\nexport HEADNODE_HOSTNAME=', if(variables('enablePublicIP'), reference(variables('headnodeIPName')).dnsSettings.fqdn, if(variables('customDNSEnabled'), variables('customHeadNodeName'), reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress)), '\nexport HEADNODE_LOCAL_IP=', reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress)))]"
+          "userData": "[base64(replace(join(variables('userDataScript'), '\n'), '{{NODE_SPECIFIC_PARAMETERS}}', concat(join(variables('startupParametersWorker'), '\n'), '\nexport AZURE_STORAGE_KEY=', listKeys(variables('storageAccountName'), '2026-06-01').keys[0].value, '\nexport HEADNODE_HOSTNAME=', if(variables('enableProxy'), reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress, if(variables('enablePublicIP'), reference(variables('headnodeIPName')).dnsSettings.fqdn, if(variables('customDNSEnabled'), variables('customHeadNodeName'), reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress))), '\nexport HEADNODE_LOCAL_IP=', reference(variables('networkInterfaceName')).ipConfigurations[0].properties.privateIPAddress)))]"
         }
       }
     },
     {
       "type": "Microsoft.Resources/deployments",
-      "apiVersion": "2022-09-01",
+      "apiVersion": "2026-06-01",
       "name": "pid-bcfd52e4-d2d7-4ca3-ba20-9a37f7f85c5f-partnercenter",
       "dependsOn": [
         "[resourceId('Microsoft.Compute/virtualMachineScaleSets/', variables('vmssName'))]"
@@ -808,6 +895,11 @@
     "virtualNetworkResourceID": {
       "type": "String",
       "value": "[resourceId('Microsoft.Network/virtualNetworks', variables('virtualNetworkName'))]"
+    },
+    "proxyFQDN": {
+      "condition": "[variables('enableProxy')]",
+      "type": "String",
+      "value": "[variables('proxyFQDN')]"
     }
   }
 }

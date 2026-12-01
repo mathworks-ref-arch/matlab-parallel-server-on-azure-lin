@@ -123,14 +123,33 @@ class AbstractCloudInterface(ABC):
 
     @staticmethod
     @abstractmethod
-    def is_spot_instance_marked_for_removal() -> bool:
-        """Checks whether the Spot instance is identified to be
+    def is_spot_instance_marked_for_removal(current_vm_name: str) -> bool:
+        """Checks whether the given spot instance is identified to be
         removed by the cloud provider.
         Returns:
             True: When the Spot instance is identified by the cloud
             provider to be removed.
             False: When the Spot instance is not marked for removal
             by the cloud provider.
+        """
+        pass
+
+    @staticmethod
+    @abstractmethod
+    def get_vm_resource_name() -> str:
+        """Get the VM resource name from IMDS.
+        
+        Returns:
+            name (str): The name of the VM, or None if retrieval fails.
+        """
+        pass
+
+    @abstractmethod
+    def deallocate_proxy_vm(self) -> bool:
+        """Deallocate the proxy VM if one is configured.
+        Returns:
+            status (bool): True if deallocating, deallocated, or no proxy VM configured or found.
+            False if deallocation has not started or the state could not be confirmed.
         """
         pass
 
